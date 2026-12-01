@@ -4,6 +4,7 @@ import DateRangeFilter from '@/components/filters/DateRangeFilter'
 import SalesRepFilter from '@/components/filters/SalesRepFilter'
 import { Users, DollarSign, TrendingUp, CreditCard, ShoppingBag } from 'lucide-react'
 import { createClient } from '@/utils/supabase/server'
+import { calculateRepSalaryCost, SalaryAdjustment } from '@/utils/salary'
 
 export default async function SalesRepsPage(props: { searchParams?: Promise<{ from?: string, to?: string, rep?: string }> }) {
   const searchParams = props.searchParams ? await props.searchParams : {}
@@ -36,6 +37,8 @@ export default async function SalesRepsPage(props: { searchParams?: Promise<{ fr
 
   // 1.5 Fetch Eligible Reps & Constants
   const { data: salesReps } = await supabase.from('sales_reps').select('*')
+  const { data: salaryAdjustmentsData } = await supabase.from('sales_rep_salary_adjustments').select('*')
+  const salaryAdjustments: SalaryAdjustment[] = salaryAdjustmentsData || []
   const eligibleReps = salesReps ? salesReps.filter(r => r.is_eligible).map(r => r.name) : []
   const repsMap = new Map(salesReps?.map(r => [r.name, r]))
   
@@ -89,19 +92,6 @@ export default async function SalesRepsPage(props: { searchParams?: Promise<{ fr
      numberOfDays = Math.max(1, Math.floor((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24)) + 1)
   }
 
-  const countFridaysBetween = (s: Date, e: Date) => {
-    let count = 0
-    let curr = new Date(s)
-    curr.setUTCHours(0, 0, 0, 0)
-    const limit = new Date(e)
-    limit.setUTCHours(23, 59, 59, 999)
-    while (curr <= limit) {
-      if (curr.getUTCDay() === 5) count++
-      curr.setUTCDate(curr.getUTCDate() + 1)
-    }
-    return count
-  }
-
   const repSalesMap: Record<string, number> = {}
   cardSales.forEach(row => {
     if (!row.sales_rep) return
@@ -130,9 +120,8 @@ export default async function SalesRepsPage(props: { searchParams?: Promise<{ fr
        commissionPaid = Math.max(0, repGross - repDeduction) * commissionRate
     }
     
-    if (repData && repData.weekly_salary && effStart <= endDate) {
-       const fridays = countFridaysBetween(effStart, endDate)
-       totalSalaryCost = Number(repData.weekly_salary) * fridays
+    if (repData) {
+       totalSalaryCost = calculateRepSalaryCost(repData, salaryAdjustments, startDate, endDate)
     }
   } else {
     const eligibleCardSales = cardSales.filter(s => eligibleReps.includes(s.sales_rep))
@@ -154,16 +143,7 @@ export default async function SalesRepsPage(props: { searchParams?: Promise<{ fr
     commissionPaid = Math.max(0, eligibleGrossSales - totalDeduction) * commissionRate
 
     salesReps?.forEach(rep => {
-      if (!rep.weekly_salary) return
-      let effStart = new Date(startDate)
-      if (rep.start_date) {
-        const repStart = new Date(rep.start_date)
-        if (repStart > effStart) effStart = repStart
-      }
-      if (effStart <= endDate) {
-        const fridays = countFridaysBetween(effStart, endDate)
-        totalSalaryCost += Number(rep.weekly_salary) * fridays
-      }
+      totalSalaryCost += calculateRepSalaryCost(rep, salaryAdjustments, startDate, endDate)
     })
   }
   

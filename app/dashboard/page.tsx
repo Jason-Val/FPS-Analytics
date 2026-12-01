@@ -5,6 +5,7 @@ import LiveIntelChat from '@/components/cards/LiveIntelChat'
 import DateRangeFilter from '@/components/filters/DateRangeFilter'
 import { DollarSign, MousePointerClick, Globe, PhoneCall, TrendingUp, Activity, CreditCard, Megaphone, Target } from 'lucide-react'
 import { createClient } from '@/utils/supabase/server'
+import { calculateRepSalaryCost, SalaryAdjustment } from '@/utils/salary'
 
 export default async function DashboardPage(props: { searchParams?: Promise<{ from?: string, to?: string }> }) {
   const searchParams = props.searchParams ? await props.searchParams : {}
@@ -37,8 +38,9 @@ export default async function DashboardPage(props: { searchParams?: Promise<{ fr
 
   // 2. Fetch Eligible Reps & Constants
   const { data: salesReps } = await supabase.from('sales_reps').select('*')
+  const { data: salaryAdjustmentsData } = await supabase.from('sales_rep_salary_adjustments').select('*')
+  const salaryAdjustments: SalaryAdjustment[] = salaryAdjustmentsData || []
   const eligibleReps = salesReps ? salesReps.filter(r => r.is_eligible).map(r => r.name) : []
-  const totalWeeklySalary = salesReps ? salesReps.reduce((sum, r) => sum + (Number(r.weekly_salary) || 0), 0) : 0
   
   const { data: constants } = await supabase.from('projection_constants').select('commission_pct').eq('id', 1).single()
   const commissionRate = constants ? (constants.commission_pct / 100) : 0.03
@@ -64,19 +66,6 @@ export default async function DashboardPage(props: { searchParams?: Promise<{ fr
      numberOfDays = Math.max(1, Math.floor((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24)) + 1)
   }
   
-  const countFridaysBetween = (s: Date, e: Date) => {
-    let count = 0
-    let curr = new Date(s)
-    curr.setUTCHours(0, 0, 0, 0)
-    const limit = new Date(e)
-    limit.setUTCHours(23, 59, 59, 999)
-    while (curr <= limit) {
-      if (curr.getUTCDay() === 5) count++
-      curr.setUTCDate(curr.getUTCDate() + 1)
-    }
-    return count
-  }
-
   const eligibleSales = sales.filter(s => eligibleReps.includes(s.sales_rep))
   const eligibleGrossSales = eligibleSales.reduce((sum, row) => sum + (Number(row.amount) || 0), 0)
   
@@ -98,16 +87,7 @@ export default async function DashboardPage(props: { searchParams?: Promise<{ fr
   
   let totalSalaryCost = 0
   salesReps?.forEach(rep => {
-    if (!rep.weekly_salary) return
-    let effStart = new Date(startDate)
-    if (rep.start_date) {
-      const repStart = new Date(rep.start_date)
-      if (repStart > effStart) effStart = repStart
-    }
-    if (effStart <= endDate) {
-      const fridays = countFridaysBetween(effStart, endDate)
-      totalSalaryCost += Number(rep.weekly_salary) * fridays
-    }
+    totalSalaryCost += calculateRepSalaryCost(rep, salaryAdjustments, startDate, endDate)
   })
   const adSpendTotal = metrics.reduce((sum, row) => sum + (Number(row.ad_spend) || 0), 0)
   const trueNetProfit = netSales - commissionPaid - totalSalaryCost - adSpendTotal

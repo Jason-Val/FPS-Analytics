@@ -1,8 +1,9 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { UserPlus, Shield, Mail, Calendar, UserCheck, Settings2, DollarSign } from 'lucide-react'
+import { UserPlus, Shield, Mail, Calendar, UserCheck, Settings2, DollarSign, History, Plus, Trash2, ChevronDown, ChevronUp } from 'lucide-react'
 import { createClient } from '@/utils/supabase/client'
+import { getRepSalaryForDate, SalaryAdjustment } from '@/utils/salary'
 
 interface UserProfile {
   id: string
@@ -27,6 +28,15 @@ export default function AdminPage() {
   const [message, setMessage] = useState<{ text: string, type: 'success' | 'error' } | null>(null)
   
   const [reps, setReps] = useState<SalesRep[]>([])
+  const [salaryAdjustments, setSalaryAdjustments] = useState<SalaryAdjustment[]>([])
+  const [expandedRepId, setExpandedRepId] = useState<string | null>(null)
+  const [adjMode, setAdjMode] = useState<'ongoing' | 'leave'>('ongoing')
+  const [adjEffectiveDate, setAdjEffectiveDate] = useState('')
+  const [adjEndDate, setAdjEndDate] = useState('')
+  const [adjSalary, setAdjSalary] = useState('')
+  const [adjNote, setAdjNote] = useState('')
+  const [adjError, setAdjError] = useState<string | null>(null)
+  const [isSavingAdj, setIsSavingAdj] = useState(false)
   const [newRepName, setNewRepName] = useState('')
   const [newRepStartDate, setNewRepStartDate] = useState('')
   const [isAddingRep, setIsAddingRep] = useState(false)
@@ -53,8 +63,97 @@ export default function AdminPage() {
 
   async function fetchReps() {
     const supabase = createClient()
-    const { data } = await supabase.from('sales_reps').select('*').order('name')
-    if (data) setReps(data)
+    const [{ data: repsData }, { data: adjData }] = await Promise.all([
+      supabase.from('sales_reps').select('*').order('name'),
+      supabase
+        .from('sales_rep_salary_adjustments')
+        .select('*')
+        .order('effective_date', { ascending: false })
+        .order('created_at', { ascending: false }),
+    ])
+    if (repsData) setReps(repsData)
+    if (adjData) setSalaryAdjustments(adjData)
+  }
+
+  function getTodayDateStr() {
+    const now = new Date()
+    const y = now.getFullYear()
+    const m = String(now.getMonth() + 1).padStart(2, '0')
+    const d = String(now.getDate()).padStart(2, '0')
+    return `${y}-${m}-${d}`
+  }
+
+  function toggleScheduleDrawer(rep: SalesRep) {
+    if (expandedRepId === rep.id) {
+      setExpandedRepId(null)
+      return
+    }
+    setExpandedRepId(rep.id)
+    setAdjMode('ongoing')
+    setAdjEffectiveDate(getTodayDateStr())
+    setAdjEndDate('')
+    setAdjSalary(String(getRepSalaryForDate(rep, salaryAdjustments, getTodayDateStr())))
+    setAdjNote('')
+    setAdjError(null)
+  }
+
+  function handleAdjModeChange(mode: 'ongoing' | 'leave', rep: SalesRep) {
+    setAdjMode(mode)
+    setAdjError(null)
+    if (mode === 'leave') {
+      setAdjSalary('0')
+      if (!adjNote.trim()) setAdjNote('Leave of Absence')
+    } else {
+      setAdjSalary(String(getRepSalaryForDate(rep, salaryAdjustments, getTodayDateStr())))
+      if (adjNote === 'Leave of Absence') setAdjNote('')
+    }
+  }
+
+  async function handleAddAdjustment(e: React.FormEvent, repId: string) {
+    e.preventDefault()
+    setAdjError(null)
+    if (!adjEffectiveDate) {
+      setAdjError('Effective date is required.')
+      return
+    }
+    if (adjMode === 'leave' && adjEndDate && adjEndDate < adjEffectiveDate) {
+      setAdjError('End date must be on or after the start date.')
+      return
+    }
+    const parsedSalary = parseFloat(adjSalary)
+    if (Number.isNaN(parsedSalary) || parsedSalary < 0) {
+      setAdjError('Enter a valid non-negative weekly salary.')
+      return
+    }
+
+    setIsSavingAdj(true)
+    const supabase = createClient()
+    const { error } = await supabase.from('sales_rep_salary_adjustments').insert([{
+      rep_id: repId,
+      weekly_salary: parsedSalary,
+      effective_date: adjEffectiveDate,
+      end_date: adjMode === 'leave' ? (adjEndDate || null) : null,
+      note: adjNote.trim() || null,
+    }])
+
+    if (error) {
+      setAdjError(error.message)
+    } else {
+      setAdjEndDate('')
+      setAdjNote('')
+      await fetchReps()
+    }
+    setIsSavingAdj(false)
+  }
+
+  async function handleDeleteAdjustment(adjId: string) {
+    const supabase = createClient()
+    const { error } = await supabase.from('sales_rep_salary_adjustments').delete().eq('id', adjId)
+    if (error) {
+      setAdjError(error.message)
+    } else {
+      await fetchReps()
+    }
   }
 
   async function toggleRepEligibility(id: string, currentStatus: boolean) {
@@ -297,14 +396,32 @@ export default function AdminPage() {
             </form>
           </div>
           
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {reps.map(rep => (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start">
+            {reps.map(rep => {
+              const repAdjustments = salaryAdjustments.filter(a => a.rep_id === rep.id)
+              const todayStr = getTodayDateStr()
+              const effectiveSalary = getRepSalaryForDate(rep, repAdjustments, todayStr)
+              const isExpanded = expandedRepId === rep.id
+
+              return (
               <div key={rep.id} className="flex flex-col gap-2 p-3 border border-outline-variant/20 rounded-md bg-surface-container-low/50">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-medium text-on-surface">{rep.name}</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-sm font-medium text-on-surface truncate">{rep.name}</span>
+                    <span
+                      title="Current effective weekly salary as of today"
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold whitespace-nowrap border ${
+                        effectiveSalary === 0
+                          ? 'bg-error/10 text-error border-error/20'
+                          : 'bg-surface-container-high text-on-surface-variant border-outline-variant/20'
+                      }`}
+                    >
+                      {effectiveSalary === 0 ? '$0/wk (Off)' : `$${effectiveSalary.toLocaleString()}/wk`}
+                    </span>
+                  </div>
                   <button
                     onClick={() => toggleRepEligibility(rep.id, rep.is_eligible)}
-                    className={`px-3 py-1 text-xs font-bold rounded-full transition-colors border ${
+                    className={`px-3 py-1 text-xs font-bold rounded-full transition-colors border shrink-0 ${
                       rep.is_eligible 
                         ? 'bg-primary/20 text-primary border-primary/30 hover:bg-error/20 hover:text-error hover:border-error/30' 
                         : 'bg-surface-container-high text-on-surface-variant border-outline-variant/30 hover:bg-primary/20 hover:text-primary hover:border-primary/30'
@@ -314,7 +431,12 @@ export default function AdminPage() {
                   </button>
                 </div>
                 <div className="flex items-center gap-2 mt-1">
-                   <label className="text-[10px] text-on-surface-variant uppercase tracking-wider font-bold whitespace-nowrap">Weekly Salary</label>
+                   <label
+                     title="Base weekly salary used prior to any dated adjustments"
+                     className="text-[10px] text-on-surface-variant uppercase tracking-wider font-bold whitespace-nowrap"
+                   >
+                     Base Salary
+                   </label>
                    <div className="relative flex-1">
                      <DollarSign size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-on-surface-variant" />
                      <input
@@ -361,8 +483,182 @@ export default function AdminPage() {
                     Save
                   </button>
                 </div>
+
+                {/* Salary Schedule Toggle */}
+                <button
+                  type="button"
+                  onClick={() => toggleScheduleDrawer(rep)}
+                  className="mt-1 flex items-center justify-between w-full px-2.5 py-1.5 rounded bg-surface-container text-xs text-on-surface-variant hover:text-on-surface border border-outline-variant/20 transition-colors"
+                >
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <History size={12} className="text-primary" />
+                    <span>Salary Adjustments ({repAdjustments.length})</span>
+                  </span>
+                  {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                </button>
+
+                {/* Expandable Salary Schedule & Add Form */}
+                {isExpanded && (
+                  <div className="mt-1 pt-2 border-t border-outline-variant/20 space-y-3">
+                    {repAdjustments.length > 0 ? (
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                        {repAdjustments.map((adj) => (
+                          <div
+                            key={adj.id}
+                            className="flex items-center justify-between gap-2 p-2 rounded bg-background border border-outline-variant/15 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="font-bold text-on-surface">
+                                  ${Number(adj.weekly_salary).toLocaleString()}/wk
+                                </span>
+                                {adj.note && (
+                                  <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary text-[10px] font-medium truncate">
+                                    {adj.note}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-on-surface-variant mt-0.5">
+                                {adj.end_date
+                                  ? `${adj.effective_date} → ${adj.end_date}`
+                                  : `Effective ${adj.effective_date} onward`}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteAdjustment(adj.id)}
+                              title="Remove adjustment"
+                              className="p-1 rounded text-on-surface-variant hover:text-error hover:bg-error/10 transition-colors shrink-0"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-on-surface-variant italic">
+                        No dated adjustments yet. Base salary (${Number(rep.weekly_salary || 0).toLocaleString()}/wk) applies to all weeks.
+                      </p>
+                    )}
+
+                    <form onSubmit={(e) => handleAddAdjustment(e, rep.id)} className="space-y-2 pt-2 border-t border-outline-variant/15">
+                      <div className="flex gap-1 bg-background p-0.5 rounded-md border border-outline-variant/20">
+                        <button
+                          type="button"
+                          onClick={() => handleAdjModeChange('ongoing', rep)}
+                          className={`flex-1 py-1 text-[10px] font-bold uppercase tracking-wider rounded transition-colors ${
+                            adjMode === 'ongoing'
+                              ? 'bg-primary text-on-primary'
+                              : 'text-on-surface-variant hover:text-on-surface'
+                          }`}
+                        >
+                          Raise / Rate Change
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAdjModeChange('leave', rep)}
+                          className={`flex-1 py-1 text-[10px] font-bold uppercase tracking-wider rounded transition-colors ${
+                            adjMode === 'leave'
+                              ? 'bg-primary text-on-primary'
+                              : 'text-on-surface-variant hover:text-on-surface'
+                          }`}
+                        >
+                          Leave / Date Range
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] text-on-surface-variant uppercase tracking-wider font-bold mb-1">
+                            {adjMode === 'leave' ? 'Leave Start' : 'Effective Date'}
+                          </label>
+                          <input
+                            type="date"
+                            value={adjEffectiveDate}
+                            onChange={(e) => setAdjEffectiveDate(e.target.value)}
+                            required
+                            className="w-full bg-background text-on-surface rounded px-2 py-1 text-xs ghost-border focus:outline-none focus:ring-1 focus:ring-primary/50"
+                          />
+                        </div>
+                        {adjMode === 'leave' ? (
+                          <div>
+                            <label className="block text-[10px] text-on-surface-variant uppercase tracking-wider font-bold mb-1">
+                              Return / End Date
+                            </label>
+                            <input
+                              type="date"
+                              value={adjEndDate}
+                              onChange={(e) => setAdjEndDate(e.target.value)}
+                              className="w-full bg-background text-on-surface rounded px-2 py-1 text-xs ghost-border focus:outline-none focus:ring-1 focus:ring-primary/50"
+                            />
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="block text-[10px] text-on-surface-variant uppercase tracking-wider font-bold mb-1">
+                              New Weekly ($)
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={adjSalary}
+                              onChange={(e) => setAdjSalary(e.target.value)}
+                              required
+                              className="w-full bg-background text-on-surface rounded px-2 py-1 text-xs ghost-border focus:outline-none focus:ring-1 focus:ring-primary/50"
+                              placeholder="0.00"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {adjMode === 'leave' && (
+                        <div>
+                          <label className="block text-[10px] text-on-surface-variant uppercase tracking-wider font-bold mb-1">
+                            Weekly Salary During Range ($)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={adjSalary}
+                            onChange={(e) => setAdjSalary(e.target.value)}
+                            required
+                            className="w-full bg-background text-on-surface rounded px-2 py-1 text-xs ghost-border focus:outline-none focus:ring-1 focus:ring-primary/50"
+                            placeholder="0.00"
+                          />
+                        </div>
+                      )}
+
+                      <div>
+                        <input
+                          type="text"
+                          value={adjNote}
+                          onChange={(e) => setAdjNote(e.target.value)}
+                          placeholder={adjMode === 'leave' ? 'Note (e.g. Leave of Absence)' : 'Note (e.g. Annual Raise)'}
+                          className="w-full bg-background text-on-surface rounded px-2 py-1 text-xs ghost-border focus:outline-none focus:ring-1 focus:ring-primary/50"
+                        />
+                      </div>
+
+                      {adjError && (
+                        <div className="p-2 rounded bg-error/10 text-error border border-error/20 text-[11px]">
+                          {adjError}
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={isSavingAdj}
+                        className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded bg-primary text-on-primary text-[11px] font-bold uppercase tracking-wider hover:bg-primary/90 transition-colors disabled:opacity-50"
+                      >
+                        <Plus size={12} />
+                        <span>{isSavingAdj ? 'Saving...' : 'Add Adjustment'}</span>
+                      </button>
+                    </form>
+                  </div>
+                )}
               </div>
-            ))}
+              )
+            })}
             {reps.length === 0 && (
               <div className="text-sm text-on-surface-variant italic">No representatives synced from transactions yet.</div>
             )}

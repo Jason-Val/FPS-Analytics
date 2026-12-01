@@ -6,6 +6,7 @@ import MetricsChart from '@/components/charts/MetricsChart'
 import AdSpendSimulator from '@/components/cards/AdSpendSimulator'
 import { DollarSign, MousePointerClick, Globe, PhoneCall, TrendingUp, Activity, CreditCard, Megaphone } from 'lucide-react'
 import { createClient } from '@/utils/supabase/client'
+import { calculateProjectedSalaryCost, RepSalaryBase, SalaryAdjustment } from '@/utils/salary'
 
 interface HistoricalData {
   historicalGross: number
@@ -44,21 +45,12 @@ function countWeekdays(startDate: Date, days: number): number {
   return count
 }
 
-function countFridays(startDate: Date, days: number): number {
-  let count = 0
-  let currentDate = new Date(startDate)
-  for (let i = 0; i < days; i++) {
-    if (currentDate.getDay() === 5) count++
-    currentDate.setDate(currentDate.getDate() + 1)
-  }
-  return count
-}
-
 export default function ProjectionsView({ historicalData }: ProjectionsViewProps) {
   const [dailySpend, setDailySpend] = useState(237.50)
   const [constants, setConstants] = useState<ProjectionConstants | null>(null)
   const [eligibleRepsCount, setEligibleRepsCount] = useState<number>(0)
-  const [totalWeeklySalary, setTotalWeeklySalary] = useState<number>(0)
+  const [salesReps, setSalesReps] = useState<RepSalaryBase[]>([])
+  const [salaryAdjustments, setSalaryAdjustments] = useState<SalaryAdjustment[]>([])
   
   useEffect(() => {
     async function fetchConstants() {
@@ -80,12 +72,13 @@ export default function ProjectionsView({ historicalData }: ProjectionsViewProps
         })
       }
       
-      const { data: salesReps } = await supabase.from('sales_reps').select('*')
-      const totalEligible = salesReps ? salesReps.filter(r => r.is_eligible).length : 0
-      const totalSalary = salesReps ? salesReps.reduce((sum, r) => sum + (Number(r.weekly_salary) || 0), 0) : 0
+      const { data: salesRepsData } = await supabase.from('sales_reps').select('*')
+      const { data: adjustmentsData } = await supabase.from('sales_rep_salary_adjustments').select('*')
+      const totalEligible = salesRepsData ? salesRepsData.filter(r => r.is_eligible).length : 0
       
       setEligibleRepsCount(totalEligible)
-      setTotalWeeklySalary(totalSalary)
+      setSalesReps(salesRepsData || [])
+      setSalaryAdjustments(adjustmentsData || [])
     }
     fetchConstants()
   }, [])
@@ -113,8 +106,7 @@ export default function ProjectionsView({ historicalData }: ProjectionsViewProps
   
   const projectedNet = projectedGross - projectedCost
   
-  const futureFridays = countFridays(new Date(), 30)
-  const projectedSalaryCost = totalWeeklySalary * futureFridays
+  const projectedSalaryCost = calculateProjectedSalaryCost(salesReps, salaryAdjustments, new Date(), 30)
   const projectedTrueNet = projectedNet - projectedCommission - projectedSalaryCost - projectedTotalAdSpend
 
   // Organic visits scaled by a percentage of PPC Clicks

@@ -148,10 +148,14 @@ export default function DataUploadModal({ isOpen, onClose }: DataUploadModalProp
               }
               
               // Basic type casting for numerical values
-              if (!isNaN(Number(rawVal)) && dbCol !== 'customer' && dbCol !== 'sales_rep' && dbCol !== 'channel') {
+              const isTextColumn = dbCol === 'customer' || dbCol === 'sales_rep' || dbCol === 'channel'
+              if (isTextColumn) {
+                newRow[dbCol] = rawVal
+              } else if (!isNaN(Number(rawVal))) {
                 newRow[dbCol] = Number(rawVal)
               } else {
-                newRow[dbCol] = rawVal
+                // Non-numeric value in a numeric column (e.g. "No Match Found" from a VLOOKUP) — treat as null
+                newRow[dbCol] = null
               }
            })
            return newRow
